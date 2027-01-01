@@ -1,0 +1,83 @@
+name: Build Miatoll KSU + SUSFS
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Kernel
+        uses: actions/checkout@v4
+        with:
+          submodules: true
+          fetch-depth: 0
+
+      - name: Install Dependencies
+        run: |
+          sudo apt-get update -y
+          sudo apt-get install -y bc bison flex libssl-dev libelf-dev build-essential git python3 curl zip patch
+
+      - name: Clone Toolchain & AnyKernel3
+        run: |
+          git clone --depth=1 https://github.com/kdrag0n/proton-clang.git clang
+          git clone --depth=1 https://github.com/osm0sis/AnyKernel3.git AnyKernel3
+          rm -rf AnyKernel3/.git AnyKernel3/README.md
+
+      - name: Setup KernelSU-Next + SUSFS
+        run: |
+          # 1. Pasang KernelSU-Next
+          curl -LSs "https://raw.githubusercontent.com/KernelSU-Next/KernelSU-Next/next/kernel/setup.sh" | bash -s next
+          
+          # 2. Pasang SUSFS v1.5.5 (buat miatoll kernel 4.14)
+          git clone --depth=1 https://gitlab.com/simonpunk/susfs4ksu.git -b gki-android14-6.1 susfs
+          cp susfs/kernel_patches/KernelSU/10_enable_susfs_for_ksu.patch KernelSU-Next/
+          cp susfs/kernel_patches/50_add_susfs_in_gki-android14-6.1.patch ./
+          cp susfs/kernel_patches/fs/*.c fs/
+          cp susfs/kernel_patches/include/linux/*.h include/linux/
+          
+          # Apply patch SUSFS
+          cd KernelSU-Next
+          patch -p1 < 10_enable_susfs_for_ksu.patch || true
+          cd ..
+          patch -p1 < 50_add_susfs_in_gki-android14-6.1.patch || true
+          
+          # 3. Aktifkan SUSFS di defconfig
+          echo "CONFIG_KSU=y" >> arch/arm64/configs/vendor/miatoll_defconfig
+          echo "CONFIG_KSU_SUSFS=y" >> arch/arm64/configs/vendor/miatoll_defconfig
+          echo "CONFIG_KSU_SUSFS_HAS_MAGIC_MOUNT=y" >> arch/arm64/configs/vendor/miatoll_defconfig
+          echo "CONFIG_KSU_SUSFS_SUS_PATH=y" >> arch/arm64/configs/vendor/miatoll_defconfig
+          echo "CONFIG_KSU_SUSFS_SUS_MOUNT=y" >> arch/arm64/configs/vendor/miatoll_defconfig
+          echo "CONFIG_KSU_SUSFS_AUTO_ADD_SUS_KSU_DEFAULT_MOUNT=y" >> arch/arm64/configs/vendor/miatoll_defconfig
+          echo "CONFIG_KSU_SUSFS_SUS_KSTAT=y" >> arch/arm64/configs/vendor/miatoll_defconfig
+          echo "CONFIG_KSU_SUSFS_TRY_UMOUNT=y" >> arch/arm64/configs/vendor/miatoll_defconfig
+          echo "CONFIG_KSU_SUSFS_SPOOF_UNAME=y" >> arch/arm64/configs/vendor/miatoll_defconfig
+          echo "CONFIG_KSU_SUSFS_ENABLE_LOG=y" >> arch/arm64/configs/vendor/miatoll_defconfig
+
+      - name: Build Kernel
+        run: |
+          export ARCH=arm64
+          export SUBARCH=arm64
+          export KBUILD_BUILD_USER="miatoll"
+          export KBUILD_BUILD_HOST="github"
+          export PATH="$PWD/clang/bin:$PATH"
+          make O=out ARCH=arm64 vendor/miatoll_defconfig
+          make -j$(nproc --all) O=out ARCH=arm64 CC=clang CLANG_TRIPLE=aarch64-linux-gnu- CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi- LLVM=1 LLVM_IAS=1 Image.gz-dtb
+
+      - name: Pack AnyKernel3
+        run: |
+          cp out/arch/arm64/boot/Image.gz-dtb AnyKernel3/
+          cd AnyKernel3
+          sed -i 's/kernel.string=.*/kernel.string=Miatoll KSU-Next + SUSFS by Github/' anykernel.sh
+          sed -i 's/do.devicecheck=.*/do.devicecheck=1/' anykernel.sh
+          sed -i 's/device.name1=.*/device.name1=miatoll/' anykernel.sh
+          # Tambah device lain biar bisa flash di semua varian miatoll
+          sed -i '/device.name1=miatoll/a device.name2=curtana\ndevice.name3=joyeuse\ndevice.name4=excalibur\ndevice.name5=gram' anykernel.sh
+          zip -r9 ../Miatoll-KSU-SUSFS.zip * -x .git*
+          cd ..
+
+      - name: Upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: Miatoll-KSU-SUSFS
+          path: Miatoll-KSU-SUSFS.zip
